@@ -1,0 +1,17 @@
+# Binaries and object files
+ocsh
+*.o
+*.out
+core
+core.*
+
+# Temporary test files
+f.txt
+check.txt
+sortie.txt
+
+# Editor / OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
