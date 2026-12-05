@@ -138,3 +138,9 @@ Après compilation, tester au minimum :
 ## 10. Auteur et dépôt
 
 Compléter ici les noms des membres du groupe et l'URL du dépôt GitHub avant la remise.
+
+## Demonstration Video
+
+The complete demonstration of the OCSH Mini Shell is available here:
+
+[▶ Watch the demonstration video](demo.mp4)
