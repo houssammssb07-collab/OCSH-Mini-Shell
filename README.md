@@ -104,8 +104,8 @@ OCSH-Mini-Shell/
 │   └── parser.c
 ├── Makefile
 ├── README.md
-├── REPORT.md
-├── DEMO.md
+├── report.pdf
+├── demo.mp4
 └── .gitignore
 ```
 
@@ -135,12 +135,27 @@ Après compilation, tester au minimum :
 7. `osinfo`, `past`, `whoami`, `environ`.
 8. Une redirection sans nom de fichier : `say hello >` (le shell doit afficher une erreur et rester utilisable).
 
-## 10. Auteur et dépôt
 
-Compléter ici les noms des membres du groupe et l'URL du dépôt GitHub avant la remise.
-
-## Demonstration Video
+## 10. Demonstration Video
 
 The complete demonstration of the OCSH Mini Shell is available here:
 
 [▶ Watch the demonstration video](demo.mp4)
+
+
+## 11. Auteur et dépôt
+
+### Membres du groupe
+
+Projet réalisé par :
+
+- Houssam Moussebih
+- Riad Bendijour
+- Abderrahmane Amine
+- Rayan Tyidrini
+
+### Dépôt GitHub
+
+Le code source, le rapport et la vidéo de démonstration sont disponibles sur notre dépôt GitHub :
+
+[OCSH-Mini-Shell – GitHub](https://github.com/houssammssb07-collab/OCSH-Mini-Shell)
