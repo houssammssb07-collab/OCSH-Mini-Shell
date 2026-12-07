@@ -6,18 +6,31 @@
 #include "parser.h"
 
 #define PARSE_BUFFER_SIZE 8192
+#define LITERAL 1
+#define SEGMENT_START 2
+
+/* Marque les caractères protégés et les changements de contexte de citation. */
+static char token_storage[PARSE_BUFFER_SIZE];
+static unsigned char flags[PARSE_BUFFER_SIZE];
+
+static int same_segment(const char *p)
+{
+    return *p && !(flags[p - token_storage] & (LITERAL | SEGMENT_START));
+}
 
 /*
  * Add an operator as a separate argument.
  */
-static int add_operator(char **args, int *argc, int max_args,
-                        char **write, const char *op, int len)
+static int add_operator(char **args, TokenType *types, int *argc,
+                        int max_args, char **write, const char *op,
+                        int len, TokenType type)
 {
     if (*argc >= max_args - 1) {
         fprintf(stderr, "ocsh: too many arguments\n");
         return -1;
     }
 
+    types[*argc] = type;
     args[(*argc)++] = *write;
 
     for (int i = 0; i < len; i++)
@@ -37,16 +50,15 @@ static int add_operator(char **args, int *argc, int max_args,
  *
  * Returns the number of arguments or -1 on error.
  */
-int parse_line(char *line, char **args, int max_args)
+int parse_line(char *line, char **args, TokenType *types, int max_args)
 {
-    static char storage[PARSE_BUFFER_SIZE];
-
     char *read = line;
-    char *write = storage;
+    char *write = token_storage;
 
     int argc = 0;
     int started = 0;
     char quote = '\0';
+    int new_segment = 0;
 
     while (*read != '\0') {
 
@@ -74,17 +86,20 @@ int parse_line(char *line, char **args, int max_args)
                         return -1;
                     }
 
+                    types[argc] = WORD;
                     args[argc++] = write;
                     started = 1;
                 }
 
                 quote = *read;
+                new_segment = 1;
                 read++;
                 continue;
             }
 
             if (quote == *read) {
                 quote = '\0';
+                new_segment = 1;
                 read++;
                 continue;
             }
@@ -104,11 +119,14 @@ int parse_line(char *line, char **args, int max_args)
                 if (argc >= max_args - 1)
                     return -1;
 
+                types[argc] = WORD;
                 args[argc++] = write;
                 started = 1;
             }
 
+            flags[write - token_storage] = LITERAL | SEGMENT_START;
             *write++ = *read++;
+            new_segment = 1;
             continue;
         }
 
@@ -117,26 +135,32 @@ int parse_line(char *line, char **args, int max_args)
 
             const char *op = NULL;
             int op_len = 0;
+            TokenType type = WORD;
 
             if (read[0] == '-' && read[1] == '>') {
                 op = "->";
                 op_len = 2;
+                type = PIPE;
             }
             else if (read[0] == '>' && read[1] == '>') {
                 op = ">>";
                 op_len = 2;
+                type = APPEND;
             }
             else if (*read == '>') {
                 op = ">";
                 op_len = 1;
+                type = OUTPUT;
             }
             else if (*read == '<') {
                 op = "<";
                 op_len = 1;
+                type = INPUT;
             }
             else if (*read == '&') {
                 op = "&";
                 op_len = 1;
+                type = BACKGROUND;
             }
 
             if (op != NULL) {
@@ -146,8 +170,8 @@ int parse_line(char *line, char **args, int max_args)
                     started = 0;
                 }
 
-                if (add_operator(args, &argc, max_args,
-                         &write, op, op_len) < 0)
+                if (add_operator(args, types, &argc, max_args,
+                                 &write, op, op_len, type) < 0)
                     return -1;
 
                 read += op_len;
@@ -163,11 +187,15 @@ int parse_line(char *line, char **args, int max_args)
                 return -1;
             }
 
+            types[argc] = WORD;
             args[argc++] = write;
             started = 1;
         }
 
+        flags[write - token_storage] = (quote == '\'' ? LITERAL : 0) |
+                                       (new_segment ? SEGMENT_START : 0);
         *write++ = *read++;
+        new_segment = 0;
     }
 
     if (quote != '\0') {
@@ -200,12 +228,12 @@ int expand_variables(char **args, int last_status,
 
         while (*read != '\0') {
 
-            if (*read == '$') {
+            if (*read == '$' && !(flags[read - token_storage] & LITERAL)) {
 
                 read++;
 
                 /* Special variable $? */
-                if (*read == '?') {
+                if (*read == '?' && same_segment(read)) {
 
                     char number[32];
 
@@ -229,7 +257,7 @@ int expand_variables(char **args, int last_status,
                 }
 
                 /* Special variable $! */
-                if (*read == '!') {
+                if (*read == '!' && same_segment(read)) {
 
                     char number[32];
 
@@ -259,11 +287,11 @@ int expand_variables(char **args, int last_status,
                 char name[256];
                 int j = 0;
 
-                if (*read == '{') {
+                if (*read == '{' && same_segment(read)) {
 
                     read++;
 
-                    while (*read != '\0' && *read != '}') {
+                    while (same_segment(read) && *read != '}') {
 
                         if (j >= 255) {
                             fprintf(stderr,
@@ -274,7 +302,7 @@ int expand_variables(char **args, int last_status,
                         name[j++] = *read++;
                     }
 
-                    if (*read != '}') {
+                    if (*read != '}' || !same_segment(read)) {
                         fprintf(stderr,
                                 "ocsh: invalid variable syntax\n");
                         return -1;
@@ -284,8 +312,8 @@ int expand_variables(char **args, int last_status,
                 }
                 else {
 
-                    while (isalnum((unsigned char)*read) ||
-                           *read == '_') {
+                    while (same_segment(read) &&
+                           (isalnum((unsigned char)*read) || *read == '_')) {
 
                         if (j >= 255) {
                             fprintf(stderr,

@@ -42,6 +42,7 @@ void reap_children(void)
 /* Split a command line into commands separated by -> */
 int split_pipeline(
     char **args,
+    const TokenType *types,
     int argc,
     char ***commands,
     int *command_count
@@ -50,7 +51,7 @@ int split_pipeline(
     int start = 0;
 
     for (int i = 0; i < argc; i++) {
-        if (strcmp(args[i], "->") == 0) {
+        if (types[i] == PIPE) {
 
             if (i == start || i == argc - 1) {
                 fprintf(stderr, "ocsh: invalid pipe syntax\n");
@@ -85,9 +86,37 @@ int split_pipeline(
     return 0;
 }
 
+/* Valider les opérateurs avant toute ouverture ou création de fichier. */
+static int check_operators(const TokenType *types, int argc, int *has_pipe)
+{
+    int has_redirection = 0;
+    *has_pipe = 0;
+    for (int i = 0; i < argc; i++) {
+        if (types[i] == PIPE) {
+            *has_pipe = 1;
+        } else if (types[i] == BACKGROUND) {
+            fprintf(stderr, "ocsh: '&' must be at the end of the command\n");
+            return -1;
+        } else if (types[i] != WORD) {
+            if (++i >= argc || types[i] != WORD) {
+                fprintf(stderr, "ocsh: missing filename after redirection\n");
+                return -1;
+            }
+            has_redirection = 1;
+        }
+    }
+    if (*has_pipe && has_redirection) {
+        fprintf(stderr, "ocsh: redirections in pipelines are not supported\n");
+        return -1;
+    }
+    return 0;
+}
+
 /* Apply input and output redirections */
 int apply_redirections(
     char **args,
+    TokenType *types,
+    int argc,
     int *saved_in,
     int *saved_out,
     int *changed_in,
@@ -98,28 +127,19 @@ int apply_redirections(
     *changed_in = 0;
     *changed_out = 0;
 
-    for (int i = 0; args[i] != NULL; ) {
+    for (int i = 0; i < argc; ) {
 
         int fd = -1;
         int target = -1;
 
-        if (strcmp(args[i], ">") == 0 ||
-            strcmp(args[i], ">>") == 0 ||
-            strcmp(args[i], "<") == 0) {
-
-            if (args[i + 1] == NULL) {
-                fprintf(stderr,
-                        "ocsh: missing filename after redirection\n");
-                return -1;
-            }
-
-            if (strcmp(args[i], ">") == 0) {
+        if (types[i] != WORD) {
+            if (types[i] == OUTPUT) {
                 target = STDOUT_FILENO;
                 fd = open(args[i + 1],
                           O_WRONLY | O_CREAT | O_TRUNC,
                           0644);
             }
-            else if (strcmp(args[i], ">>") == 0) {
+            else if (types[i] == APPEND) {
                 target = STDOUT_FILENO;
                 fd = open(args[i + 1],
                           O_WRONLY | O_CREAT | O_APPEND,
@@ -166,15 +186,10 @@ int apply_redirections(
 
             close(fd);
 
-            /* Remove redirection operator and filename */
-            int j = i;
-            while (args[j + 2] != NULL) {
-                args[j] = args[j + 2];
-                j++;
-            }
-
-            args[j] = NULL;
-            args[j + 1] = NULL;
+            /* Retirer l'opérateur et son nom de fichier, sans perdre les types. */
+            memmove(&args[i], &args[i + 2], (argc - i - 1) * sizeof *args);
+            memmove(&types[i], &types[i + 2], (argc - i - 2) * sizeof *types);
+            argc -= 2;
         }
         else {
             i++;
@@ -262,8 +277,28 @@ int main(void)
             break;
         }
 
-        /* Remove newline */
-        line[strcspn(line, "\n")] = '\0';
+        /* Refuser la ligne entière plutôt que lancer un fragment tronqué. */
+        size_t end = strcspn(line, "\n");
+        if (end == sizeof line - 1) {
+            int too_long = 0;
+            for (;;) {
+                errno = 0;
+                int c = fgetc(stdin);
+                if (c == EOF && errno == EINTR) {
+                    clearerr(stdin);
+                    continue;
+                }
+                if (c == EOF || c == '\n')
+                    break;
+                too_long = 1;
+            }
+            if (too_long) {
+                fprintf(stderr, "ocsh: line too long\n");
+                last_status = 2;
+                continue;
+            }
+        }
+        line[end] = '\0';
 
         if (strlen(line) == 0) {
             continue;
@@ -288,51 +323,34 @@ int main(void)
                      line);
         }
 
-        /* Tokenize command */
-        /* Parse command */
         char *args[MAX_ARGS];
+        TokenType types[MAX_ARGS];
+        int argc = parse_line(line, args, types, MAX_ARGS);
+        if (argc < 0) {
+            last_status = 2;
+            continue;
+        }
+        if (argc == 0)
+            continue;
 
-        int argc = parse_line(line, args, MAX_ARGS);
-
-        if (argc <= 0) {
+        if (expand_variables(args, last_status, last_background_pid) < 0) {
+            last_status = 2;
             continue;
         }
 
-        /* Expand environment variables */
-        if (expand_variables(
-                args,
-                last_status,
-                last_background_pid
-            ) < 0) {
-            continue;
-        }
-
+        int background = types[argc - 1] == BACKGROUND;
+        if (background)
+            args[--argc] = NULL;
         if (argc == 0) {
+            fprintf(stderr, "ocsh: missing command before '&'\n");
+            last_status = 2;
             continue;
         }
 
-        /* Detect background execution */
-        int background = 0;
-
-        int last = 0;
-
-        while (args[last] != NULL)
-            last++;
-
-        if (last > 0 && strcmp(args[last - 1], "&") == 0) {
-            background = 1;
-            args[last - 1] = NULL;
-            argc--;
-        }
-
-        /* Check whether the command contains a pipe */
-        int has_pipe = 0;
-
-        for (int j = 0; j < argc; j++) {
-            if (strcmp(args[j], "->") == 0) {
-                has_pipe = 1;
-                break;
-            }
+        int has_pipe;
+        if (check_operators(types, argc, &has_pipe) < 0) {
+            last_status = 2;
+            continue;
         }
 
         /* Execute pipeline */
@@ -343,10 +361,12 @@ int main(void)
 
             if (split_pipeline(
                     args,
+                    types,
                     argc,
                     commands,
                     &command_count
                 ) < 0) {
+                last_status = 2;
                 continue;
             }
 
@@ -375,6 +395,8 @@ int main(void)
 
         if (apply_redirections(
                 args,
+                types,
+                argc,
                 &saved_in,
                 &saved_out,
                 &changed_in,
@@ -388,6 +410,7 @@ int main(void)
                 changed_out
             );
 
+            last_status = 1;
             continue;
         }
 
@@ -402,33 +425,18 @@ int main(void)
             continue;
         }
 
-        /* Execute builtin or external command */
+        /* Les commandes internes ne modifient le parent qu'au premier plan. */
         int should_exit = 0;
         int builtin_status = 0;
-
-        int builtin_result = handle_builtin(
-            args,
-            history,
-            history_count,
-            &should_exit,
-            &builtin_status
-        );
-
-        if (builtin_result == 1) {
+        if (background) {
+            last_status = execute_background(args, history, history_count,
+                                             &last_background_pid);
+        } else if (handle_builtin(args, history, history_count,
+                                  &should_exit, &builtin_status)) {
             last_status = builtin_status;
-        }
-        else if (args[0] != NULL) {
+        } else {
             translate_alias(args);
-
-            if (background) {
-                last_status = execute_background(
-                    args,
-                    &last_background_pid
-                );
-            }
-            else {
-                last_status = execute_command(args);
-            }
+            last_status = execute_command(args);
         }
 
         /* Restore standard input/output */

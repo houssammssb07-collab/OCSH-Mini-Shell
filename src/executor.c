@@ -144,27 +144,32 @@ int execute_pipeline(char ***commands, int count)
         close(pipes[i][1]);
     }
 
-    /* Wait for all children */
-    int result = 0;
+    /* Si un fork a échoué, arrêter les fils démarrés avant de les attendre. */
+    int failed = started != count;
+    if (failed) {
+        for (int i = 0; i < started; i++)
+            kill(pids[i], SIGKILL);
+    }
 
+    int result = 0;
     for (int i = 0; i < started; i++) {
         int status;
-
-        while (waitpid(pids[i], &status, 0) < 0) {
-            if (errno != EINTR) {
-                perror("ocsh: waitpid");
-                result = 1;
-                break;
-            }
+        pid_t waited;
+        do {
+            waited = waitpid(pids[i], &status, 0);
+        } while (waited < 0 && errno == EINTR);
+        if (waited < 0) {
+            perror("ocsh: waitpid");
+            failed = 1;
+            continue;
         }
-
         if (i == count - 1 && WIFEXITED(status))
             result = WEXITSTATUS(status);
         else if (i == count - 1 && WIFSIGNALED(status))
             result = 128 + WTERMSIG(status);
     }
 
-    return result;
+    return failed ? 1 : result;
 }
 
 
@@ -305,8 +310,10 @@ int execute_pipeline_background(char ***commands, int count, pid_t *background_p
 }
 
 
-int execute_background(char **args, pid_t *background_pid)
+int execute_background(char **args, const char history[][LINE_SIZE],
+                       int history_count, pid_t *background_pid)
 {
+    fflush(NULL);
     pid_t pid = fork();
 
     if (pid < 0) {
@@ -325,6 +332,14 @@ int execute_background(char **args, pid_t *background_pid)
         /* Restore default SIGINT behavior */
         signal(SIGINT, SIG_DFL);
 
+        int should_exit = 0;
+        int status = 0;
+        if (handle_builtin(args, history, history_count, &should_exit, &status)) {
+            fflush(stdout);
+            _exit(status);
+        }
+
+        translate_alias(args);
         execvp(args[0], args);
 
         perror("ocsh: execvp");
